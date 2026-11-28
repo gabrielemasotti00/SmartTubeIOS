@@ -1,0 +1,90 @@
+# Compila Smart Tube, lo avvia in un simulatore iPhone, apre dei video
+# e registra video + screenshot + log per controllare pubblicita e riproduzione.
+name: Sim test (Gabriele)
+on:
+  workflow_dispatch:
+    inputs:
+      videos:
+        description: "ID video YouTube separati da spazio"
+        default: "dQw4w9WgXcQ kJQP7kiw5Fk"
+      seconds:
+        description: "Secondi di osservazione per video"
+        default: "90"
+jobs:
+  sim:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Xcode disponibili
+        run: ls /Applications | grep -i xcode; xcodebuild -version
+      - name: Configurazione finta (Team ID e Firebase)
+        run: |
+          cp SmartTubeApp/Config/Secrets.xcconfig.example SmartTubeApp/Config/Secrets.xcconfig
+          sed -e 's/YOUR_FIREBASE_API_KEY/AIzaSyA0000000000000000000000000000000/' \
+              -e 's#1:YOUR_SENDER_ID:ios:YOUR_GOOGLE_APP_ID#1:123456789012:ios:0123456789abcdef#' \
+              -e 's/YOUR_GCM_SENDER_ID/123456789012/' \
+              -e 's/com.your.bundle.id/com.void.smarttube/' \
+              SmartTubeApp/SmartTubeApp/GoogleService-Info.plist.example > SmartTubeApp/SmartTubeApp/GoogleService-Info.plist
+      - name: Compila per il simulatore
+        run: |
+          set -o pipefail
+          xcodebuild build -workspace SmartTube.xcworkspace -scheme SmartTube \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee build.log | grep -E "error:|warning: unable|BUILD (SUCCEEDED|FAILED)" | head -60
+      - name: Avvia simulatore
+        run: |
+          UDID=$(xcrun simctl list devices available -j | python3 -c "
+          import json, re, sys
+          d = json.load(sys.stdin)['devices']
+          def ver(k):
+              m = re.search(r'iOS-(\d+)-(\d+)', k); return (int(m.group(1)), int(m.group(2))) if m else (0, 0)
+          for k in sorted([k for k in d if 'iOS' in k], key=ver, reverse=True):
+              p = [x for x in d[k] if x['name'].startswith('iPhone 1') and 'Pro' in x['name']] or [x for x in d[k] if x['name'].startswith('iPhone')]
+              if p:
+                  print(p[0]['udid']); print('SCELTO', k, p[0]['name'], file=sys.stderr); break
+          ")
+          echo "UDID=$UDID" >> "$GITHUB_ENV"
+          xcrun simctl boot "$UDID"; xcrun simctl bootstatus "$UDID" -b
+          APP=$(find build/Build/Products/Debug-iphonesimulator -maxdepth 1 -name "*.app" | grep -v -i extension | head -1)
+          echo "APP=$APP" >> "$GITHUB_ENV"
+          BID=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Info.plist")
+          echo "BID=$BID" >> "$GITHUB_ENV"
+          echo "App: $APP  Bundle: $BID"
+          xcrun simctl install "$UDID" "$APP"
+      - name: Home, poi video
+        run: |
+          mkdir -p out
+          xcrun simctl spawn "$UDID" log stream --style compact --level debug \
+            --predicate "process CONTAINS[c] 'SmartTube'" > out/app.log 2>&1 &
+          LOGPID=$!
+          # 1) Home
+          xcrun simctl launch "$UDID" "$BID"
+          sleep 25
+          xcrun simctl io "$UDID" screenshot out/00_home.png
+          # 2) Ogni video: registra lo schermo e fa screenshot
+          n=0
+          for V in ${{ github.event.inputs.videos }}; do
+            n=$((n+1))
+            xcrun simctl terminate "$UDID" "$BID" || true
+            xcrun simctl io "$UDID" recordVideo --codec h264 --force "out/video_${n}_$V.mp4" &
+            REC=$!
+            xcrun simctl launch "$UDID" "$BID" "--uitesting-deeplink-video=$V"
+            S=${{ github.event.inputs.seconds }}
+            for t in $(seq 5 5 $S); do
+              sleep 5
+              xcrun simctl io "$UDID" screenshot "out/v${n}_${V}_t$(printf %03d $t).png" >/dev/null 2>&1 || true
+            done
+            kill -INT $REC; sleep 3
+          done
+          kill $LOGPID || true
+          echo "==== righe di log rilevanti ===="
+          grep -iE "player|innertube|bot|po.?token|sabr|403|error|ad[ _]?(break|slot|placement)|playability" out/app.log | tail -150 || true
+      - name: Carica risultati
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sim-results
+          path: |
+            out/
+            build.log

@@ -21,7 +21,7 @@ jobs:
       - name: Configurazione finta (Team ID e Firebase)
         run: |
           cp SmartTubeApp/Config/Secrets.xcconfig.example SmartTubeApp/Config/Secrets.xcconfig
-          sed -e 's/YOUR_FIREBASE_API_KEY/AIzaSyA0000000000000000000000000000000/' \
+          sed -e 's/YOUR_FIREBASE_API_KEY/AIzaSyAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/' \
               -e 's#1:YOUR_SENDER_ID:ios:YOUR_GOOGLE_APP_ID#1:123456789012:ios:0123456789abcdef#' \
               -e 's/YOUR_GCM_SENDER_ID/123456789012/' \
               -e 's/com.your.bundle.id/com.void.smarttube/' \
